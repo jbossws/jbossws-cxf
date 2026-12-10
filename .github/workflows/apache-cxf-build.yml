@@ -31,7 +31,16 @@ jobs:
           ref: ${{ github.event.inputs.cxf-ref || '4.1.x-fixes' }}
           path: apache-cxf
 
-      - uses: actions/cache@v6
+      # Restore and save are kept as separate steps on purpose: the all-in-one
+      # actions/cache action only saves at the end of a *successful* job, so a
+      # failing run leaves the cache untouched and the next run restores the
+      # very same outdated local repository and re-attempts (and re-fails) the
+      # very same downloads. That is how a single flaky download of
+      # net.sourceforge.pmd:pmd-core/pmd-java turned into a permanently red
+      # job: the artifacts bumped in apache/cxf were never cached, so every
+      # single run had to fetch them again from Maven Central.
+      - name: Restore Maven local repository
+        uses: actions/cache/restore@v6
         with:
           path: ~/.m2/repository
           key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
@@ -44,8 +53,16 @@ jobs:
           distribution: ${{ matrix.jdk-distribution }}
           java-version: ${{ matrix.jdk-version }}
 
+      # -U forces a re-check for missing releases, so a resolution failure
+      # cached in the restored repository is retried instead of replayed.
+      # -e keeps the underlying cause visible when a resolution error occurs,
+      # which a plain run hides behind "could not be resolved".
+      # Do not swap -DskipTests for -Pfastinstall here: that profile sets
+      # invoker.skip, which skips the maven-invoker-plugin install goal, while
+      # the CXF modules bind skipInvocation to ${maven.test.skip.exec}, so the
+      # integration tests still run and fail against an unpopulated IT repo.
       - name: Build Apache CXF snapshot (skip tests)
-        run: mvn -B clean install -DskipTests
+        run: mvn -B -e -U clean install -DskipTests
         working-directory: apache-cxf
 
       - name: Get Apache CXF snapshot version
@@ -71,3 +88,10 @@ jobs:
         with:
           name: server-logs-${{ matrix.os }}-${{ matrix.jdk-version }}
           path: '${{ github.workspace }}/**/*.log'
+
+      - name: Save Maven local repository
+        if: always()
+        uses: actions/cache/save@v6
+        with:
+          path: ~/.m2/repository
+          key: ${{ runner.os }}-maven-${{ hashFiles('**/pom.xml') }}
